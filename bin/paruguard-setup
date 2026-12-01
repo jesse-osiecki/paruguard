@@ -93,14 +93,49 @@ setup_install_deps() {
 
 setup_local_repo() {
 	log "step 2/8: local repo at $AUR_REPO_DIR"
-	if [[ -d "$AUR_REPO_DIR" && -f "$AUR_REPO_DIR/aur.db.tar.zst" ]]; then
+	# Make the INVOKING user the owner. `chgrp wheel` alone only works when the
+	# admin is in wheel; CachyOS grants sudo via the `sudo` group, so the
+	# writability assertion (and paru's --localrepo fallback) would fail.
+	# Keep group wheel so other admins retain access.
+	local owner
+	owner=$(invoking_user)
+	run sudo mkdir -p "$AUR_REPO_DIR"
+	run sudo chown "$owner:wheel" "$AUR_REPO_DIR"
+	run sudo chmod g+w "$AUR_REPO_DIR"
+
+	if [[ -f "$AUR_REPO_DIR/aur.db.tar.zst" ]]; then
+		# heal missing aliases: pacman fetches <repo>.db from the file:// Server
+		[[ -e "$AUR_REPO_DIR/aur.db" ]] \
+			|| run sudo ln -sfn aur.db.tar.zst "$AUR_REPO_DIR/aur.db"
+		if [[ -f "$AUR_REPO_DIR/aur.files.tar.zst" ]]; then
+			[[ -e "$AUR_REPO_DIR/aur.files" ]] \
+				|| run sudo ln -sfn aur.files.tar.zst "$AUR_REPO_DIR/aur.files"
+		fi
 		log "  already initialized"
 		return 0
 	fi
-	run sudo mkdir -p "$AUR_REPO_DIR"
-	run sudo chgrp wheel "$AUR_REPO_DIR"
-	run sudo chmod g+w "$AUR_REPO_DIR"
-	run sudo repo-add "$AUR_REPO_DIR/aur.db.tar.zst"
+
+	# Do NOT rely on `repo-add <db>` with no packages: older upstream repo-add
+	# created an empty DB, but current builds (e.g. CachyOS pacman 7.1) print
+	# "No changes made to package database." and exit 0 without creating
+	# anything. Build the empty DB ourselves; repo-add fills it in on the first
+	# build. An empty zstd tar is a valid pacman repo DB.
+	local stage
+	stage=$(mktemp -d)
+	if ! aur_repo_init_db "$stage"; then
+		rm -rf "$stage"
+		die "failed to create an empty local repo DB (is bsdtar installed?)"
+	fi
+	run sudo install -Dm644 "$stage/aur.db.tar.zst" "$AUR_REPO_DIR/aur.db.tar.zst"
+	run sudo install -Dm644 "$stage/aur.files.tar.zst" "$AUR_REPO_DIR/aur.files.tar.zst"
+	rm -rf "$stage"
+	run sudo ln -sfn aur.db.tar.zst "$AUR_REPO_DIR/aur.db"
+	run sudo ln -sfn aur.files.tar.zst "$AUR_REPO_DIR/aur.files"
+
+	if (( ! DRY_RUN )) && [[ ! -f "$AUR_REPO_DIR/aur.db" ]]; then
+		die "$AUR_REPO_DIR/aur.db is still missing after init — refusing to continue (I7)"
+	fi
+	(( DRY_RUN )) || ok "  initialized empty local repo DB"
 }
 
 setup_chroot() {
@@ -122,7 +157,9 @@ setup_chroot() {
 	# Owned by the invoking user (not root): lib/build.sh bind-mounts this into
 	# the chroot copy as builduser's $SRCDEST and writes to it as that
 	# non-root uid — see build_provision_sources()/build_create_builduser().
-	run sudo chown "${SUDO_USER:-$(id -un)}:${SUDO_USER:-$(id -un)}" "$AUR_SRCPOOL"
+	local build_user
+	build_user=$(invoking_user)
+	run sudo chown "$build_user:$build_user" "$AUR_SRCPOOL"
 }
 
 setup_pacman_conf() {
@@ -130,6 +167,9 @@ setup_pacman_conf() {
 	log "step 4/8: [aur] repo in $conf"
 	if grep -q '^\[aur\]' "$conf" 2>/dev/null; then
 		log "  already configured"
+		# heal a missing sync DB (e.g. an earlier setup aborted after appending
+		# the block); copy ONLY [aur], never `pacman -Sy`
+		aur_refresh_sync_db
 		return 0
 	fi
 	confirm_step "Append [aur] repo block to $conf?" y || { warn "skipping — paruguard requires [aur] configured"; return 0; }
@@ -138,10 +178,12 @@ setup_pacman_conf() {
 	if (( DRY_RUN )); then
 		log "  [dry-run] would append to $conf:"
 		printf '%s\n' "$block" >&2
-	else
-		printf '%s' "$block" | sudo tee -a "$conf" >/dev/null
-		run sudo pacman -Sy
+		return 0
 	fi
+	printf '%s' "$block" | sudo tee -a "$conf" >/dev/null
+	# Same effect as `pacman -Sy` for this file:// repo, without refreshing the
+	# official mirrors (a partial-upgrade footgun the next `pacman -S` could trip on).
+	aur_refresh_sync_db
 }
 
 setup_paru_conf() {
@@ -288,6 +330,7 @@ cmd_uninstall() {
 }
 
 main() {
+	assert_not_root_shell
 	setup_check_platform
 	if (( UNINSTALL )); then
 		cmd_uninstall

@@ -134,23 +134,13 @@ build_handle_unresolved() {
 		warn "Packages built WITH network for this reason: ${really_aur[*]}"
 		run command paru -S --noinstall --chroot --localrepo --noconfirm "${really_aur[@]}" \
 			|| die "networked fallback build failed for: ${really_aur[*]}"
-		build_refresh_aur_db
+		aur_refresh_sync_db
 		AUR_DEP_NAMES+=("${really_aur[@]}")
 	fi
 }
 
-# build_refresh_aur_db — refresh ONLY the local [aur] sync db, so pacman sees a
-# just-built package without `pacman -Sy` (which would also refresh the official
-# mirrors and leave the sync db ahead of the installed system — a partial-upgrade
-# footgun the next `pacman -S` could trip on, breaking the host). This copies the
-# local repo db into pacman's sync dir, which is exactly what `-Sy` does for a
-# file:// repo, minus the official refresh.
-build_refresh_aur_db() {
-	local dbpath syncdb
-	dbpath=$(pacman-conf DBPath 2>/dev/null) || dbpath=/var/lib/pacman/
-	syncdb="${dbpath%/}/sync/aur.db"
-	run sudo install -Dm644 "$AUR_REPO_DIR/aur.db" "$syncdb"
-}
+# build_refresh_aur_db was moved to lib/common.sh as aur_refresh_sync_db so
+# paruguard-setup can reuse it without pulling in the whole build module.
 
 # build_sync_copy COPYNAME — (re)creates the chroot working copy from the
 # pristine root so provisioning starts from a clean, known state.
@@ -201,7 +191,8 @@ build_provision_repo_deps() {
 # download_sources). paruguard-setup also sets this up, but a networked build skips
 # build_provision_sources, so make it certain here for every build.
 build_ensure_srcpool() {
-	local build_user="${SUDO_USER:-$(id -un)}"
+	local build_user
+	build_user=$(invoking_user)
 	run sudo mkdir -p "$AUR_SRCPOOL"
 	run sudo chown "$build_user:$build_user" "$AUR_SRCPOOL"
 }
@@ -270,7 +261,7 @@ build_repo_add() {
 	done
 	(( ${#files[@]} > 0 )) || die "build produced no package file(s) for: ${pkgnames[*]}"
 	run sudo repo-add "$AUR_REPO_DIR/aur.db.tar.zst" "${files[@]}"
-	build_refresh_aur_db
+	aur_refresh_sync_db
 	printf '%s\n' "${files[@]}"
 }
 

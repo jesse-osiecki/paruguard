@@ -183,6 +183,15 @@ rsync_to_guest "$ip" "$REPO_ROOT" "$GUEST_REPO_DIR"
 remote "running the repo's own bin/paruguard-setup --yes (dogfooding)" \
 	"cd $GUEST_REPO_DIR && ./bin/paruguard-setup --yes" paruguard-setup
 
+# shellcheck disable=SC2016 # expanded by the guest shell, not here
+remote "verifying setup initialized the [aur] repo DB + pacman sync DB" \
+	'test -f /var/lib/repo/aur/aur.db \
+	 && test -f /var/lib/repo/aur/aur.db.tar.zst \
+	 && test -w /var/lib/repo/aur \
+	 && test "$(stat -c %U /var/lib/repo/aur)" = "$(id -un)" \
+	 && dbpath=$(pacman-conf DBPath) \
+	 && test -f "${dbpath%/}/sync/aur.db"' repo-db
+
 remote "smoke-testing with the fast test tier before snapshotting" \
 	"cd $GUEST_REPO_DIR && ./tests/run.sh" fast-smoke-test
 

@@ -120,6 +120,8 @@ cmd_doctor() {
 	# shellcheck disable=SC2016
 	check "$AUR_REPO_DIR exists and writable" \
 		bash -c '[[ -d "$1" && -w "$1" ]]' _ "$AUR_REPO_DIR"
+	check "local repo DB exists ($AUR_REPO_DIR/aur.db)" \
+		test -f "$AUR_REPO_DIR/aur.db"
 	check "$AUR_CHROOT_ROOT/root exists" \
 		test -d "$AUR_CHROOT_ROOT/root"
 	check "[aur] configured in /etc/pacman.conf" \
@@ -321,6 +323,7 @@ op_passthrough() {
 }
 
 main() {
+	assert_not_root
 	if (( ${#ARGS[@]} == 0 )); then
 		op_upgrade_full
 		return 0

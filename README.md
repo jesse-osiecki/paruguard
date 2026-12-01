@@ -89,6 +89,11 @@ refreshed in the background for the rest of the run — so a long build (or time
 reviewing a gate diff) won't trigger a mid-run re-auth prompt. Nothing runs as root until
 you've authenticated.
 
+Run paruguard as your **normal user**, never with `sudo`/as root: it escalates per step,
+and `makechrootpkg` must run `makepkg` as a non-root user. `paruguard-setup` may be run
+directly or via `sudo`, but not from a root shell; it makes the invoking user the owner
+of the local `[aur]` repo and source pool (so the admin does not have to be in `wheel`).
+
 `paruguard --help` lists the full flag set: `--fail-on`, `--allow-maintainer-change`,
 `--allow-scan-findings`, `--allow-build-net`, `--replay-hook`, `--no-flatpak`, `--no-ioc`,
 `--keep-build-copy`, `--sandbox`, `--dry-run`.
